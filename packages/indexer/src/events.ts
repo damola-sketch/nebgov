@@ -40,6 +40,7 @@ const TOPIC_MAP: Record<string, string> = {
   DelegateChanged: "DelegateChanged",
   ConfigUpdated: "ConfigUpdated",
   GovernorUpgraded: "GovernorUpgraded",
+  GovernorDeployed: "GovernorDeployed",
   ReputationUpdated: "ReputationUpdated",
   EffectiveThresholdChanged: "EffectiveThresholdChanged",
   DelegatedBySig: "DelegatedBySig",
@@ -441,6 +442,14 @@ export async function processEvents(
           await handleVoteEscrowEvent(event, eventType, topics);
         } else if (isGuardianCouncil) {
           await handleGuardianCouncilEvent(event, eventType, topics);
+        } else if (isGovernorFactory) {
+          switch (eventType) {
+            case "GovernorDeployed":
+              await handleGovernorDeployed(event, topics);
+              break;
+            default:
+              break;
+          }
         } else {
           switch (eventType) {
             case "ProposalCreated":
@@ -3387,5 +3396,40 @@ async function handleTimelockBatchFullyComplete(
   broadcast({
     type: "timelock_batch_fully_complete",
     data: { batch_op_id: batchOpId, ledger: event.ledger },
+  });
+}
+
+async function handleGovernorDeployed(
+  event: SorobanRpc.Api.EventResponse,
+  topics: unknown[],
+): Promise<void> {
+  const deployer = (topics[1] as string) ?? "";
+  const raw = scValToNative(event.value) as Record<string, unknown>;
+  const governorId = String(raw.id as bigint | number | string);
+  const governor = String(raw.governor ?? "");
+  const timelock = String(raw.timelock ?? "");
+  const tokenVotes = String(raw.token_votes ?? "");
+  const deployedAt = Number(raw.timestamp);
+  const eventId = (event as SorobanRpc.Api.EventResponse & { id?: string }).id ?? "";
+  const txHash = event.txHash ?? "";
+
+  await pool.query(
+    `INSERT INTO factory_governors
+       (governor_id, governor, timelock, token_votes, deployer, deployed_at, ledger, event_id, transaction_hash)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [governorId, governor, timelock, tokenVotes, deployer, deployedAt, event.ledger, eventId, txHash],
+  );
+  invalidatePattern("factory:governors:");
+  broadcast({
+    type: "governor_deployed",
+    data: {
+      governor_id: governorId,
+      governor,
+      timelock,
+      token_votes: tokenVotes,
+      deployer,
+      deployed_at: deployedAt,
+      ledger: event.ledger,
+    },
   });
 }

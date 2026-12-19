@@ -30,6 +30,8 @@ const TOPIC_MAP: Record<string, string> = {
   del_chsh: "DelegateChanged",
   config_updated: "ConfigUpdated",
   upgraded: "GovernorUpgraded",
+  pauser_changed: "PauserChanged",
+  admin_changed: "AdminChanged",
   // New-form (already canonical — identity mappings keep the map exhaustive)
   ProposalCreated: "ProposalCreated",
   VoteCast: "VoteCast",
@@ -46,6 +48,8 @@ const TOPIC_MAP: Record<string, string> = {
   DelegatedBySig: "DelegatedBySig",
   PermitsInvalidated: "PermitsInvalidated",
   RelayerWhitelistUpdated: "RelayerWhitelistUpdated",
+  PauserChanged: "PauserChanged",
+  AdminChanged: "AdminChanged",
   stream_created: "stream_created",
   stream_spend: "stream_spend",
   stream_batch: "stream_batch",
@@ -61,6 +65,25 @@ const TOPIC_MAP: Record<string, string> = {
   MembershipRotated: "MembershipRotated",
   ThresholdUpdated: "ThresholdUpdated",
   ActionTtlUpdated: "ActionTtlUpdated",
+  // Token votes admin events
+  pruned: "pruned",
+  ret_set: "ret_set",
+  v_active: "v_active",
+  del_revk: "del_revk",
+  // Wrapper withdrawal locks
+  lock_wd: "lock_wd",
+  // Proposal bonds config updates
+  BondAmountUpdated: "BondAmountUpdated",
+  // Treasury multisig events
+  ActionProposed_Treasury: "ActionProposed_Treasury",
+  ActionApproved_Treasury: "ActionApproved_Treasury",
+  ApprovalRevoked_Treasury: "ApprovalRevoked_Treasury",
+  ActionExecuted_Treasury: "ActionExecuted_Treasury",
+  ActionCancelled_Treasury: "ActionCancelled_Treasury",
+  SignerSlashed: "SignerSlashed",
+  SignerUnslashed: "SignerUnslashed",
+  OwnershipProposed: "OwnershipProposed",
+  OwnershipTransferred: "OwnershipTransferred",
 };
 
 export interface IndexerConfig {
@@ -250,6 +273,33 @@ export async function processEvents(
                 config.treasuryStateReader,
               );
               break;
+            case "ActionProposed_Treasury":
+              await handleTreasuryActionProposed(event, topics);
+              break;
+            case "ActionApproved_Treasury":
+              await handleTreasuryActionApproved(event, topics);
+              break;
+            case "ApprovalRevoked_Treasury":
+              await handleTreasuryApprovalRevoked(event, topics);
+              break;
+            case "ActionExecuted_Treasury":
+              await handleTreasuryActionExecuted(event, topics);
+              break;
+            case "ActionCancelled_Treasury":
+              await handleTreasuryActionCancelled(event, topics);
+              break;
+            case "SignerSlashed":
+              await handleTreasurySignerSlashed(event, topics);
+              break;
+            case "SignerUnslashed":
+              await handleTreasurySignerUnslashed(event, topics);
+              break;
+            case "OwnershipProposed":
+              await handleTreasuryOwnershipProposed(event, topics);
+              break;
+            case "OwnershipTransferred":
+              await handleTreasuryOwnershipTransferred(event, topics);
+              break;
             default:
               break;
           }
@@ -262,6 +312,9 @@ export async function processEvents(
             case "withdraw":
             case "Withdraw":
               await handleWrapperWithdraw(event, topics);
+              break;
+            case "lock_wd":
+              await handleWrapperWithdrawalLock(event, topics);
               break;
             case "DelegateChanged":
               await handleDelegateChanged(event, topics);
@@ -320,6 +373,9 @@ export async function processEvents(
             case "BondSlashed":
               await handleBondSlashed(event, topics);
               break;
+            case "BondAmountUpdated":
+              await handleBondAmountUpdated(event, topics);
+              break;
             default:
               break;
           }
@@ -351,6 +407,18 @@ export async function processEvents(
               break;
             case "SplitUndelegated":
               await handleSplitUndelegated(event, topics);
+              break;
+            case "pruned":
+              await handleTokenVotesPruned(event, topics);
+              break;
+            case "ret_set":
+              await handleTokenVotesRetentionSet(event, topics);
+              break;
+            case "v_active":
+              await handleTokenVotesActiveVotes(event, topics);
+              break;
+            case "del_revk":
+              await handleTokenVotesDelegationRevoked(event, topics);
               break;
             default:
               break;
@@ -485,6 +553,9 @@ export async function processEvents(
             case "EffectiveThresholdChanged":
               await handleEffectiveThresholdChanged(event, topics);
               break;
+            case "PauserChanged":
+              await handlePauserChanged(event, topics);
+              break;
             default:
               break;
           }
@@ -567,6 +638,17 @@ async function handleConvictionEvent(
         [proposalId],
       );
       break;
+    case "AdminChanged": {
+      const oldAdmin = values[0] ? String(values[0]) : null;
+      const newAdmin = values[1] ? String(values[1]) : null;
+      await handleConvictionAdminChanged(event, oldAdmin, newAdmin);
+      break;
+    }
+    case "ConfigUpdated": {
+      const configData = values[0] ? (typeof values[0] === "object" ? stringifyJson(values[0]) : String(values[0])) : null;
+      await handleConvictionConfigUpdated(event, configData);
+      break;
+    }
     default:
       return;
   }
@@ -577,6 +659,8 @@ async function handleConvictionEvent(
     ConvictionUpdated: "conviction_conviction_updated",
     ProposalExecuted: "conviction_proposal_executed",
     ProposalCancelled: "conviction_proposal_cancelled",
+    AdminChanged: "conviction_admin_changed",
+    ConfigUpdated: "conviction_config_updated",
   };
   broadcast({
     type: wsTypes[eventType],
@@ -2650,6 +2734,48 @@ async function handleGovernorUpgraded(
     `INSERT INTO governor_upgrades (ledger, new_wasm_hash)
      VALUES ($1, $2)`,
     [event.ledger, hashStr],
+  );
+}
+
+async function handlePauserChanged(
+  event: SorobanRpc.Api.EventResponse,
+  topics: unknown[],
+): Promise<void> {
+  const data = scValToNative(event.value) as Record<string, unknown>;
+  const oldPauser = data.old_pauser ? String(data.old_pauser) : null;
+  const newPauser = data.new_pauser ? String(data.new_pauser) : null;
+
+  await pool.query(
+    `INSERT INTO pauser_changes (old_pauser, new_pauser, ledger)
+     VALUES ($1, $2, $3)`,
+    [oldPauser, newPauser, event.ledger],
+  );
+}
+
+async function handleConvictionAdminChanged(
+  event: SorobanRpc.Api.EventResponse,
+  oldAdmin: string | null,
+  newAdmin: string | null,
+): Promise<void> {
+  const contractId = (event as any).contractId as string;
+
+  await pool.query(
+    `INSERT INTO conviction_config_history (contract_address, event_type, old_admin, new_admin, ledger)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [contractId, "AdminChanged", oldAdmin, newAdmin, event.ledger],
+  );
+}
+
+async function handleConvictionConfigUpdated(
+  event: SorobanRpc.Api.EventResponse,
+  configData: string | null,
+): Promise<void> {
+  const contractId = (event as any).contractId as string;
+
+  await pool.query(
+    `INSERT INTO conviction_config_history (contract_address, event_type, config_data, ledger)
+     VALUES ($1, $2, $3, $4)`,
+    [contractId, "ConfigUpdated", configData, event.ledger],
   );
 }
 
